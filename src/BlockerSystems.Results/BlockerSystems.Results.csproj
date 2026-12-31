@@ -1,0 +1,27 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>BlockerSystems.Results</PackageId>
+    <Title>BlockerSystems.Results</Title>
+    <Description>ASP.NET Core Problem Details, exception handling, and correlation IDs.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Authors>Londre Blocker</Authors>
+    <Copyright>Copyright (c) 2026 Londre Blocker</Copyright>
+    <PackageProjectUrl>https://github.com/blocker-systems/results</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/blocker-systems/results</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TargetFramework>net11.0</TargetFramework>
+    <Version>0.1.0-alpha.1</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+</Project>
