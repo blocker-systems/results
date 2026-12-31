@@ -28,7 +28,22 @@ static Result<Profile> FromKnownFailure(UpstreamProblem problem) => problem;
 public sealed record Profile(string Name);
 ```
 
-The union is not an HTTP response and is not intended as a wire format. Switch on its cases at the endpoint. A raw HTTP response or Flurl exception cannot convert implicitly: the body might require I/O. Use `await ToResultAsync()` rather than `.Result` or `.GetAwaiter().GetResult()`.
+A raw HTTP response or Flurl exception cannot convert implicitly: the body might require I/O. Use `await ToResultAsync()` rather than `.Result` or `.GetAwaiter().GetResult()`.
+
+## Return a result directly from a controller
+
+`Result<T>` implements ASP.NET Core's `IResult`. When your controller action returns `Task<IResult>`, you can return the result directly. ASP.NET Core executes it rather than serializing the union itself:
+
+```csharp
+public async Task<IResult> Index(CancellationToken ct)
+{
+    await LogIdentityInformationAsync();
+    var result = await _svc.GetImagesAsync(ct);
+    return result;
+}
+```
+
+The default is **`200 OK` with the success value as JSON**, or a **generic `502 Bad Gateway`** without downstream details on failure. This does not preserve upstream success status codes: for example, a status-only `Result<HttpStatusCode>` has a status code as its *value*, not as its HTTP execution policy. Use an explicit mapping for responses such as `201` or `204`, or to forward selected trusted downstream errors. This direct return behavior is not available in `0.1.0-alpha.2`.
 
 ## HttpClient: complete relay example
 

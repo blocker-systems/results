@@ -30,7 +30,7 @@ The caller owns `HttpResponseMessage` and `IFlurlResponse` inputs. The exception
 
 ## Result and upstream problem types
 
-- **`Result<T>`** is a C# union of `T` and `UpstreamProblem`, with implicit conversions from either case. `T` is the non-null success payload type. Pattern match the result in application code; send an ASP.NET Core HTTP result to the caller, not the union itself.
+- **`Result<T>`** is a C# union of `T` and `UpstreamProblem`, with implicit conversions from both cases. It implements `IResult`: return it directly from a controller or endpoint for a JSON `200` on success or a generic Problem Details `502` on failure. Switch on the cases when you need a custom HTTP status or explicit trusted-error forwarding.
 - **`UpstreamProblem.StatusCode`** is the status on the actual upstream response.
 - **`UpstreamProblem.ProblemDetails`** is the parsed document when available. It is optional and unsanitized.
 - **`UpstreamProblem.CorrelationId`** is the immediate upstream correlation ID when available. An already-relayed document may separately contain the original `upstreamCorrelationId`.

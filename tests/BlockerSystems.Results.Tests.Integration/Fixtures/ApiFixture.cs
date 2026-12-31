@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 [assembly: AssemblyFixture(typeof(ApiFixture))]
@@ -32,6 +33,7 @@ public sealed class ApiFixture : IAsyncLifetime
         var app = CreateApp();
         _app = app;
         app.MapGet("/ok", () => TypedResults.Ok());
+        app.MapGet("/images", () => TypedResults.Ok(new[] { new DirectResultsController.Image("cover") }));
         app.MapGet("/bad-request", IResult () => throw new ProblemException("invalid_request", "Request is invalid."));
         app.MapGet("/validation", IResult () => throw new ValidationProblemException(
             new Dictionary<string, IEnumerable<ProblemErrorDetail>>
@@ -46,8 +48,14 @@ public sealed class ApiFixture : IAsyncLifetime
         await app.StartAsync(cancellationToken);
         _client = app.GetTestClient();
 
-        var gateway = CreateApp();
+        var gateway = CreateApp(builder =>
+        {
+            builder.Services.AddControllers().AddApplicationPart(typeof(DirectResultsController).Assembly);
+            builder.Services.AddHttpClient("downstream", client => client.BaseAddress = Client.BaseAddress)
+                .ConfigurePrimaryHttpMessageHandler(() => app.GetTestServer().CreateHandler());
+        });
         _gateway = gateway;
+        gateway.MapControllers();
         gateway.MapGet("/forward/{endpoint}", async Task<IResult> (string endpoint, bool? trusted,
             CancellationToken requestAborted) =>
         {
@@ -66,11 +74,12 @@ public sealed class ApiFixture : IAsyncLifetime
         _gatewayClient = gateway.GetTestClient();
     }
 
-    private static WebApplication CreateApp()
+    private static WebApplication CreateApp(Action<WebApplicationBuilder>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
         builder.WebHost.UseTestServer();
         builder.Services.AddResults();
+        configure?.Invoke(builder);
         var app = builder.Build();
         app.UseBlockerSystemsResults();
         return app;

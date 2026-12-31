@@ -3,17 +3,17 @@
 An ASP.NET Core library for consistent Problem Details responses and for carrying errors across API calls. It targets **.NET 11** and works with both `HttpClient` and Flurl. It does not use FluentResults.
 
 - **Incoming requests:** Map known exceptions to Problem Details and put the same correlation ID in the response header and error body.
-- **Outgoing requests:** Convert a response to the C# `Result<T>` union, then decide whether to relay a trusted downstream error or return a generic `502`.
+- **Outgoing requests:** Convert a response to `Result<T>` and return it directly from an ASP.NET Core endpoint for `200` with the value or a generic `502`. Map the result explicitly when you need a different success status or want to relay trusted downstream errors.
 
 ## Installation
 
-Use the version of `BlockerSystems.Results` that matches the documentation you are reading. These docs describe the **current source**. When `0.1.0-alpha.2` is available on NuGet.org, install it from your .NET 11 ASP.NET Core project:
+Install the published `0.1.0-alpha.2` from your .NET 11 ASP.NET Core project:
 
 ```bash
 dotnet package add BlockerSystems.Results --version 0.1.0-alpha.2
 ```
 
-To try the current source before it is published, follow [Install from a local package](https://github.com/blocker-systems/results/blob/master/docs/build-and-release.md#install-from-a-local-package). The `0.1.0-alpha.1` release uses `AddBlockerSystemsResults()` instead of `AddResults()` and does not have `Result<T>` or `ToResultAsync()`.
+These docs describe the **current source**. Returning `Result<T>` directly as an ASP.NET Core `IResult` is newer than `0.1.0-alpha.2`. To try that feature before the next release, follow [Install from a local package](https://github.com/blocker-systems/results/blob/master/docs/build-and-release.md#install-from-a-local-package). The `0.1.0-alpha.1` release uses `AddBlockerSystemsResults()` instead of `AddResults()` and does not have `Result<T>` or `ToResultAsync()`.
 
 ## Quick start
 
