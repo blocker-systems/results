@@ -1,0 +1,41 @@
+name: Test and pack
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        env:
+          # Match the remote's object format when checkout runs git init.
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Run unit and integration tests
+        run: >-
+          dotnet test --solution BlockerSystems.Results.slnx
+          --configuration Release --artifacts-path "$RUNNER_TEMP/results-build"
+
+      - name: Pack library
+        run: >-
+          dotnet pack src/BlockerSystems.Results/BlockerSystems.Results.csproj
+          --configuration Release --no-build --artifacts-path "$RUNNER_TEMP/results-build"
+          --output "$RUNNER_TEMP/results-package"
+
+      - name: Compile README quick start against the package
+        run: bash .github/smoke-package.sh "$RUNNER_TEMP/results-package/"BlockerSystems.Results.*.nupkg

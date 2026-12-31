@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BlockerSystems.Results.Common;
 using BlockerSystems.Results.Exceptions;
 using BlockerSystems.Results.Handlers;
@@ -41,12 +42,9 @@ public sealed class ProblemExceptionHandlerTests
             return ValueTask.FromResult(true);
         });
         var handler = new ProblemExceptionHandler(writer);
-        var errors = new Dictionary<string, IEnumerable<ProblemErrorDetail>>
-        {
-            ["name"] = [new ProblemErrorDetail("required", "Name", "Name is required.")]
-        };
+        ProblemErrorDetail[] errors = [new("required", "Name", "Name is required.", "#/name")];
         Exception exception = validation
-            ? new ValidationProblemException(errors)
+            ? new ValidationProblemException(errors, "Fix the input before retrying.")
             : new ProblemException("invalid_request", "Request is invalid.");
 
         var handled = await handler.TryHandleAsync(context, exception, TestContext.Current.CancellationToken);
@@ -55,24 +53,34 @@ public sealed class ProblemExceptionHandlerTests
         statusAtWrite.Should().Be(expectedStatus);
         var problem = written.Should().BeOfType<ProblemDetailsContext>().Which.ProblemDetails;
         problem.Status.Should().Be(expectedStatus);
-        problem.Detail.Should().Be(exception.Message);
         if (validation)
-            problem.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeSameAs(errors);
+        {
+            problem.Detail.Should().Be("Fix the input before retrying.");
+            var issues = problem.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeOfType<JsonElement>().Which;
+            var issue = issues.EnumerateArray().ToArray().Should().ContainSingle().Which;
+            issue.GetProperty("pointer").GetString().Should().Be("#/name");
+            issue.GetProperty("code").GetString().Should().Be("required");
+        }
         else
+        {
+            problem.Detail.Should().BeNull();
             problem.Extensions.Should().NotContainKey("errors");
+        }
     }
 
     [Fact]
-    public async Task Exception_is_not_claimed_if_the_writer_declines()
+    public async Task Known_exception_is_handled_even_if_the_writer_declines()
     {
+        var context = new DefaultHttpContext();
         var writer = Substitute.For<IProblemDetailsService>();
         writer.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(ValueTask.FromResult(false));
         var handler = new ProblemExceptionHandler(writer);
 
-        var handled = await handler.TryHandleAsync(new DefaultHttpContext(),
+        var handled = await handler.TryHandleAsync(context,
             new ProblemException("invalid_request", "Request is invalid."), TestContext.Current.CancellationToken);
 
-        handled.Should().BeFalse();
+        handled.Should().BeTrue();
+        context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         await writer.Received(1).TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 }

@@ -36,8 +36,10 @@ public sealed class FlurlResultTests(ApiFixture fixture)
         problem.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
         var document = problem.ProblemDetails.Should().BeOfType<Microsoft.AspNetCore.Mvc.ProblemDetails>().Which;
         var errors = document.Extensions["errors"].Should().BeOfType<JsonElement>().Which;
-        var fieldError = errors.GetProperty("name").EnumerateArray().ToArray().Should().ContainSingle().Which;
-        fieldError.GetProperty("code").GetString().Should().Be("required");
-        fieldError.GetProperty("detail").GetString().Should().Be("Name is required.");
+        errors.ValueKind.Should().Be(JsonValueKind.Array);
+        var fieldError = errors[0];
+        fieldError.GetProperty("pointer").GetString().Should().Be("#/items/0/quantity");
+        fieldError.GetProperty("code").GetString().Should().Be("out_of_range");
+        fieldError.GetProperty("detail").GetString().Should().Be("Quantity must be at least 1.");
     }
 }

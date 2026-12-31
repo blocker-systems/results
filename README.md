@@ -2,27 +2,26 @@
 
 An ASP.NET Core library for consistent Problem Details responses and for carrying errors across API calls. It targets **.NET 11** and works with both `HttpClient` and Flurl. It does not use FluentResults.
 
-- **Incoming requests:** Map known exceptions to Problem Details and put the same correlation ID in the response header and error body.
-- **Outgoing requests:** Convert a response to `Result<T>` and return it directly from an ASP.NET Core endpoint for `200` with the value or a generic `502`. Map the result explicitly when you need a different success status or want to relay trusted downstream errors.
+- **Incoming requests:** Write [RFC 9457 Problem Details](https://www.rfc-editor.org/rfc/rfc9457) for local failures, including automatic binding errors and otherwise empty framework errors. Application validation uses the same fields plus a typed `errors` array at `422`.
+- **Outgoing requests:** Return a `Result<T>` for a bare success payload or a generic `502`. An app can explicitly relay checked validation issues from a trusted downstream operation that shares the same contract; raw downstream `errors` are never forwarded.
 
 ## Installation
 
-Install the published `0.1.0-alpha.2` from your .NET 11 ASP.NET Core project:
+The latest published prerelease is [`0.1.0-alpha.4`](https://www.nuget.org/packages/BlockerSystems.Results/0.1.0-alpha.4). To use it in a .NET 11 ASP.NET Core project:
 
 ```bash
-dotnet package add BlockerSystems.Results --version 0.1.0-alpha.2
+dotnet package add BlockerSystems.Results --version 0.1.0-alpha.4
 ```
 
-These docs describe the **current source**. `UseResults()` and returning `Result<T>` directly as an ASP.NET Core `IResult` require a build newer than `0.1.0-alpha.2`. To try them before the next release, follow [Install from a local package](https://github.com/blocker-systems/results/blob/master/docs/build-and-release.md#install-from-a-local-package).
+See the [alpha.4 usage guide](https://github.com/blocker-systems/results/blob/v0.1.0-alpha.4/docs/usage.md) for that version. The quick start below uses **unreleased changes** in this checkout, not the published package.
 
 ## Quick start
 
-Replace `Program.cs` in a .NET 11 ASP.NET Core minimal API with:
+From a checkout of this source, follow [Install from a local package](https://github.com/blocker-systems/results/blob/master/docs/build-and-release.md#install-from-a-local-package) to create and restore a .NET 11 sample with the local build. Then replace the sample's `Program.cs` with:
 
 ```csharp
 using BlockerSystems.Results;
 using BlockerSystems.Results.Common;
-using BlockerSystems.Results.Exceptions;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddResults();
@@ -30,23 +29,31 @@ builder.Services.AddResults();
 var app = builder.Build();
 app.UseResults();
 
-app.MapGet("/greet", (string? name) =>
+app.MapPost("/greet", IResult (Greeting input) =>
 {
-    if (string.IsNullOrWhiteSpace(name))
+    if (string.IsNullOrWhiteSpace(input.Name))
     {
-        throw new ValidationProblemException(new Dictionary<string, IEnumerable<ProblemErrorDetail>>
-        {
-            ["name"] = [new("required", "Name", "Supply a name.")]
-        });
+        return new ValidationProblem([
+            new("required", "Name", "Supply a name.", pointer: "#/name")
+        ]);
     }
 
-    return TypedResults.Ok(new { message = $"Hello, {name}!" });
+    return TypedResults.Ok(new { message = $"Hello, {input.Name}!" });
 });
 
 app.Run();
+
+public sealed record Greeting(string? Name);
 ```
 
-Run `dotnet run` and use the base URL printed by ASP.NET Core. `/greet?name=Ada` returns `200`. `/greet` returns `422` with the field-level `errors.name` entry. Both responses have an `X-Correlation-Id` header. To see the Problem Details response, send `Accept: application/problem+json`.
+Run `dotnet run --no-restore` from the sample directory and use the base URL printed by ASP.NET Core. For `POST /greet`, send `Content-Type: application/json` and `Accept: application/json, application/problem+json`. The body `{"name":"Ada"}` returns `200` with the bare greeting object; `{"name":""}` returns `422` with an `errors` array containing an issue at `#/name`. Both responses include `X-Correlation-Id`. See [complete problem responses](https://github.com/blocker-systems/results/blob/master/docs/usage.md#response-contract).
+
+## Migrating from alpha.4
+
+- Local `422` responses now use an ordered `errors` array, not an object keyed by field. Pass a nonempty sequence of `ProblemErrorDetail` to `ValidationProblemException` or `ValidationProblem`. Construct each issue with `code`, `title`, and `detail` rather than an object initializer; use the optional `pointer` (for example `#/name`) to identify a location in the JSON body.
+- `ProblemException` no longer exposes its message as `detail`. Return `BadRequestError(detail: ...)` for an intentional public explanation, or pass `detail:` to either validation constructor for an overall validation explanation.
+- The default `instance` is an opaque `urn:uuid:…`, not the request method and path. Treat it as an identifier rather than parsing a URL from it.
+- `AddResults()` no longer imposes string enums, ignored reference cycles, a depth of 1000, or W3C activity IDs on the host. Configure those policies explicitly if your app relied on them.
 
 ## Documentation
 

@@ -2,15 +2,18 @@ using BlockerSystems.Results.Common;
 
 namespace BlockerSystems.Results.Exceptions;
 
-/// <summary>Represents field validation failures that are returned as a 422 Problem Details response.</summary>
+/// <summary>Represents local request validation failures that are returned as a 422 Problem Details response.</summary>
 public class ValidationProblemException : Exception
 {
-    /// <summary>Gets the validation details grouped by field name.</summary>
-    public Dictionary<string, IEnumerable<ProblemErrorDetail>> Errors { get; }
+    internal ValidationProblem Problem { get; }
 
-    /// <summary>Creates a validation error with details grouped by field name.</summary>
-    public ValidationProblemException(Dictionary<string, IEnumerable<ProblemErrorDetail>> errors) : base("Validation Errors")
+    /// <summary>Gets the validation issues in the order supplied by the caller.</summary>
+    public IReadOnlyList<ProblemErrorDetail> Errors => Problem.Errors;
+
+    /// <summary>Creates a validation exception with at least one issue and an optional safe, public explanation.</summary>
+    public ValidationProblemException(IEnumerable<ProblemErrorDetail> errors, string? detail = null)
+        : base("Request validation failed.")
     {
-        Errors = errors;
+        Problem = new ValidationProblem(errors, detail);
     }
 }

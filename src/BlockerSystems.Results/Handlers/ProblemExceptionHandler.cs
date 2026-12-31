@@ -1,7 +1,6 @@
 using BlockerSystems.Results.Exceptions;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
 
 namespace BlockerSystems.Results.Handlers;
 
@@ -19,30 +18,16 @@ public class ProblemExceptionHandler : IExceptionHandler
     /// <inheritdoc />
     public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
     {
-        if (exception is not (ProblemException or ValidationProblemException))
+        var problem = exception switch
+        {
+            ValidationProblemException validation => validation.Problem.CreateProblemDetails(),
+            ProblemException => ProblemResponse.Create(StatusCodes.Status400BadRequest),
+            _ => null
+        };
+        if (problem is null)
             return false;
 
-        var extensions = new Dictionary<string, object?>();
-        var validation = exception as ValidationProblemException;
-        if (validation != null)
-            extensions["errors"] = validation.Errors;
-
-        var status = validation is not null
-            ? StatusCodes.Status422UnprocessableEntity
-            : StatusCodes.Status400BadRequest;
-        var problem = new ProblemDetails
-        {
-            Status = status,
-            Detail = exception.Message,
-            Extensions = extensions
-        };
-
-        httpContext.Response.StatusCode = status;
-        return await _problemDetailsService.TryWriteAsync(
-            new ProblemDetailsContext
-            {
-                HttpContext = httpContext,
-                ProblemDetails = problem,
-            });
+        await ProblemResponse.WriteAsync(_problemDetailsService, httpContext, problem);
+        return true;
     }
 }

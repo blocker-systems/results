@@ -9,33 +9,46 @@ dotnet build BlockerSystems.Results.slnx --configuration Release
 dotnet test --solution BlockerSystems.Results.slnx --configuration Release
 ```
 
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `master` and pushes to `master`. It runs the Release tests, packs Results, and compiles the packaged README quick start against that `.nupkg`. CI does not publish packages or request a NuGet token.
+
 This repository uses Git SHA-256 object IDs. Use a Git version that supports SHA-256 repositories. Normal cloning uses the remote's format. If creating an empty repository manually, use `git init --object-format=sha256`. The release workflow sets `GIT_DEFAULT_HASH=sha256` for checkout initialization.
 
 ## Install from a local package
 
-From the repository root, pack a test version. Choose a version that won't conflict with a published version in your package cache:
+To try the current checkout without publishing anything, run these commands from the repository root. A fresh local version avoids reusing a previous build from your NuGet cache.
 
 ```bash
 packages="$PWD/artifacts/local-packages"
+version="0.1.0-local.$(date +%s)"
 dotnet pack src/BlockerSystems.Results/BlockerSystems.Results.csproj \
-  --configuration Release --output "$packages" -p:Version=0.1.0-local.1
+  --configuration Release --output "$packages" -p:Version="$version"
 ```
 
-For a new sample app, run the following in the same shell so `$packages` still points to the output directory. For an existing .NET 11 app, skip project creation and run the package and restore commands from that project's directory instead.
+For a new sample app, continue in the same shell from the repository root. Create the sample outside the checkout so it does not inherit the repository's NuGet source mapping or central package versions.
 
 ```bash
 sample="$(mktemp -d)"
-dotnet new web --framework net11.0 --output "$sample" --no-restore
+cp global.json "$sample/"
 cd "$sample"
-dotnet package add BlockerSystems.Results --version 0.1.0-local.1 --no-restore
+dotnet new web --framework net11.0 --name ResultsSample --output . --no-restore
+dotnet package add BlockerSystems.Results --version "$version" --no-restore
 dotnet restore --source "$packages" --source https://api.nuget.org/v3/index.json
 ```
 
-NuGet.org is included as a restore source so the sample can resolve the Flurl dependency. After restoring, use the [quick start](../README.md#quick-start) for `Program.cs` and run `dotnet run --no-restore`.
+NuGet.org is included as a restore source so the sample can resolve the Flurl dependency. After restoring, use the [quick start](../README.md#quick-start) for `Program.cs` and run `dotnet run --no-restore` from the sample directory. For an existing app, add `$packages` to its NuGet sources, map `BlockerSystems.Results` to that source if the app uses package source mapping, and reference `$version`.
+
+For the same compile-only check CI runs, execute this from the repository root after packing:
+
+```bash
+bash .github/smoke-package.sh "$packages/BlockerSystems.Results.$version.nupkg"
+```
 
 ## Publish to NuGet.org
 
-The [publish workflow](../.github/workflows/publish-nuget.yml) runs on pushes of `v*` tags, not ordinary branch pushes. It validates the version and checks that the tagged commit is in the history of the default branch. It installs the SDK, runs both test projects, packs the library, and publishes to NuGet.org with Trusted Publishing. The `.csproj` does not pin a release version; the workflow strips the leading `v` from the tag and passes the version to build and pack.
+The [publish workflow](../.github/workflows/publish-nuget.yml) runs on pushes of `v*` tags, not ordinary branch pushes. It runs two jobs:
+
+- **Build** validates the tag and checks that the tagged commit is in the default branch's history. It uses the SDK selected by `global.json`, runs the Release tests, and strips `v` from the tag to set the package version. It compiles the packaged README quick start against that exact `.nupkg`, then uploads only `BlockerSystems.Results.<version>.nupkg` as the `results-nupkg` artifact. A missing package or failed smoke check fails Build. Build has read-only repository access and no NuGet publishing credentials.
+- **Publish** runs only after Build succeeds. It downloads `results-nupkg` from the same run, checks for the expected filename, and pushes that exact package without checking out source or rebuilding. Only Publish uses the `nuget` environment and can request the OIDC token for NuGet Trusted Publishing.
 
 One-time setup:
 
@@ -43,4 +56,4 @@ One-time setup:
 2. In NuGet.org, configure a [Trusted Publishing policy](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) for repository `blocker-systems/results`, workflow `publish-nuget.yml`, and environment `nuget`. Use the `BlockerSystems.Results` package scope if available. No long-lived API key is required.
 3. Restrict creation and updates of `v*` tags to release maintainers in the repository's ruleset.
 
-For a release, use a new stable or prerelease tag such as `v0.1.0` or `v0.1.0-alpha.2`. Check the publish workflow after the tag reaches GitHub. A successful push step can precede the package appearing in NuGet search. Do not reuse a version or republish under the same tag: NuGet.org does not overwrite existing package versions.
+For a release, push a new stable or prerelease tag. Wait for the current release run to finish before pushing another release tag; the workflow serializes publishing runs. In GitHub Actions, verify that Build uploaded `results-nupkg` with the expected version, then that Publish passed any `nuget` environment protections, signed in through Trusted Publishing, and pushed the downloaded package. A successful push can precede the package appearing in NuGet search. Do not reuse a published version: NuGet.org does not overwrite existing packages.

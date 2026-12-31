@@ -1,64 +1,68 @@
-using System.Diagnostics;
-using System.Text.Json.Serialization;
 using BlockerSystems.Middle.Middleware;
 using BlockerSystems.Results.Handlers;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http.Features;
-using Microsoft.AspNetCore.Http.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace BlockerSystems.Results;
 
 /// <summary>Registers the ASP.NET Core services and middleware provided by BlockerSystems.Results.</summary>
 public static class Startup
 {
-    /// <summary>Registers Problem Details customization and the handler for known client exceptions.</summary>
+    /// <summary>Registers Problem Details customization for framework errors and known client exceptions.</summary>
     public static IServiceCollection AddResults(this IServiceCollection services)
     {
-        services.Configure<JsonOptions>(options =>
+        services.AddProblemDetails();
+        ReplaceFrameworkService<IProblemDetailsService, FrameworkProblemDetailsService>(services, typeof(ProblemDetailsOptions));
+        services.PostConfigure<ProblemDetailsOptions>(options =>
         {
-            // options.SerializerOptions.Converters.Add(new TimeSpanConverter());
-            // options.SerializerOptions.Converters.Add(new JsonDateTimeConverter());
-            options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
-            options.SerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
-            options.SerializerOptions.MaxDepth = 1000;
-        });
-
-        Activity.DefaultIdFormat = ActivityIdFormat.W3C;
-        services.AddProblemDetails(options =>
-        {
+            var customize = options.CustomizeProblemDetails;
             options.CustomizeProblemDetails = context =>
             {
-                // make sure errors is always the last extension
-                context.ProblemDetails.Extensions.TryGetValue("errors", out var errors);
-                if (errors is not null)
-                    context.ProblemDetails.Extensions.Remove("errors");
-
-                var activity = context.HttpContext.Features.Get<IHttpActivityFeature>()?.Activity;
-                context.ProblemDetails.Instance =
-                    $"{context.HttpContext.Request.Method} {context.HttpContext.Request.Path}";
-                context.ProblemDetails.Extensions.TryAdd("traceId", activity?.Id);
-                context.ProblemDetails.Extensions["requestId"] = context.HttpContext.TraceIdentifier;
-
-                if (CorrelationIdMiddleware.GetCorrelationId(context.HttpContext) is { } correlationId)
-                    context.ProblemDetails.Extensions["correlationId"] = correlationId;
-
-                if (errors is not null)
-                    context.ProblemDetails.Extensions["errors"] = errors;
+                customize?.Invoke(context);
+                ProblemResponse.AddRequestContext(context);
             };
         });
 
         services.AddExceptionHandler<ProblemExceptionHandler>();
+        services.PostConfigure<ApiBehaviorOptions>(options =>
+        {
+            // Replace MVC's default factory, not a host-supplied model state response.
+            if (options.InvalidModelStateResponseFactory?.Method.DeclaringType?.Assembly == typeof(ApiBehaviorOptions).Assembly)
+                options.InvalidModelStateResponseFactory = _ => new BadRequestResult();
+        });
+
+        ReplaceFrameworkService<IClientErrorFactory, StatusCodePagesClientErrorFactory>(services, typeof(ApiBehaviorOptions));
 
         return services;
     }
 
-    /// <summary>Adds correlation ID and exception handling middleware to the request pipeline.</summary>
+    /// <summary>Adds correlation ID, exception handling, and Problem Details status code pages to the request pipeline.</summary>
     public static IApplicationBuilder UseResults(this IApplicationBuilder app)
     {
         app.UseMiddleware<CorrelationIdMiddleware>();
         app.UseExceptionHandler();
+        app.UseStatusCodePages(status => ProblemResponse.WriteAsync(status.HttpContext,
+            ProblemResponse.Create(status.HttpContext.Response.StatusCode)));
 
         return app;
+    }
+
+    private static void ReplaceFrameworkService<TService, TImplementation>(IServiceCollection services, Type frameworkType)
+        where TService : class where TImplementation : class, TService
+    {
+        var frameworkService = services.FirstOrDefault(service => service.ServiceType == typeof(TService)
+            && service.ImplementationType?.Assembly == frameworkType.Assembly);
+        if (frameworkService is not null)
+            services.Remove(frameworkService);
+        services.TryAddSingleton<TService, TImplementation>();
+    }
+
+    private sealed class StatusCodePagesClientErrorFactory : IClientErrorFactory
+    {
+        public IActionResult? GetClientError(ActionContext actionContext, IClientErrorActionResult clientError) => null;
     }
 }

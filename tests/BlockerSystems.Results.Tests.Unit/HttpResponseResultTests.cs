@@ -1,4 +1,5 @@
 using System.Net;
+using BlockerSystems.Results.Common;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -85,13 +86,14 @@ public sealed class HttpResponseResultTests
     private static T GetSuccess<T>(Result<T> result) where T : notnull => result switch
     {
         T value => value,
-        UpstreamProblem problem => throw new InvalidOperationException($"Unexpected upstream status: {problem.StatusCode}.")
+        UpstreamProblem problem => throw new InvalidOperationException($"Unexpected upstream status: {problem.StatusCode}."),
+        ProblemError error => throw new InvalidOperationException($"Unexpected local status: {error.StatusCode}.")
     };
 
     private static UpstreamProblem GetFailure<T>(Result<T> result) where T : notnull => result switch
     {
         UpstreamProblem problem => problem,
-        T => throw new InvalidOperationException("Expected an upstream HTTP failure.")
+        T or ProblemError => throw new InvalidOperationException("Expected an upstream HTTP failure.")
     };
 
     private static Profile CreateProfile()

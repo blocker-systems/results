@@ -7,7 +7,8 @@ Use these APIs when **your API is the caller** of another service. The result re
 | What you have | What to call | Success case |
 | --- | --- | --- |
 | An already-deserialized `Profile` | Return `profile` from a method returning `Result<Profile>` | The same `Profile` |
-| An already-read `UpstreamProblem` | Return `problem` from a method returning `Result<Profile>` | Not applicable; the result is a failure |
+| An already-read `UpstreamProblem` | Return `problem` from a method returning `Result<Profile>` | Not applicable; the result is an upstream failure |
+| A local `ProblemError`, such as `NotFoundError` | Return `new NotFoundError()` from a method returning `Result<Profile>` | Not applicable; the result is a local failure |
 | `HttpResponseMessage` or `IFlurlResponse` with a JSON success body | `await response.ToResultAsync<Profile>(ct)` | A deserialized `Profile` |
 | `HttpResponseMessage` or `IFlurlResponse` whose success body is not needed | `await response.ToResultAsync(ct)` | The original `HttpStatusCode` |
 | `FlurlHttpException` that contains a failed HTTP response | `await error.ToResultAsync<Profile>(ct)` or `await error.ToResultAsync(ct)` | Not applicable; the result is a failure |
@@ -17,7 +18,7 @@ The extension methods live in `BlockerSystems.Results`. Import `Flurl.Http` when
 
 ## Implicit conversion and synchronous callers
 
-`Result<T>` is a C# discriminated union of a non-null `T` and `UpstreamProblem`. Either value converts implicitly to `Result<T>`. In a synchronous method, return the value directly. In an `async Task<Result<T>>` method, returning the value directly also works after you finish any awaited operations.
+`Result<T>` is a C# discriminated union of a non-null `T`, `UpstreamProblem`, and `ProblemError` for [local errors](usage.md#return-a-local-error-object). Each case converts implicitly to `Result<T>`. The HTTP converters only produce a success value or `UpstreamProblem`. In a synchronous method, return the value directly; in an `async Task<Result<T>>` method, the same conversion applies after awaited operations.
 
 ```csharp
 using BlockerSystems.Results;
@@ -43,39 +44,66 @@ public async Task<IResult> Index(CancellationToken ct)
 }
 ```
 
-The default is **`200 OK` with the success value as JSON**, or a **generic `502 Bad Gateway`** without downstream details on failure. This does not preserve upstream success status codes: for example, a status-only `Result<HttpStatusCode>` has a status code as its *value*, not as its HTTP execution policy. Use an explicit mapping for responses such as `201` or `204`, or to forward selected trusted downstream errors. This direct return behavior is not available in `0.1.0-alpha.2`.
+Direct return gives **`200 OK` with the success value as JSON**, a **generic `502 Bad Gateway`** without downstream details for `UpstreamProblem`, or the local status for `ProblemError`. It does not preserve the upstream success status: a `Result<HttpStatusCode>` has a status code as its *value*, not as its HTTP execution policy.
+
+### Return 201 Created or 204 No Content
+
+Choose the status that matches the **local endpoint's** contract. Both helpers below change only the success response. A local error still returns its status, and an upstream failure still returns a generic `502`.
+
+```csharp
+public async Task<IResult> Create(CreateSponsor request, CancellationToken ct)
+{
+    var result = await _svc.CreateAsync(request, ct);
+    return result.ToCreatedResult(sponsor => $"/sponsors/{sponsor.Id}");
+}
+
+public async Task<IResult> Delete(int id, CancellationToken ct)
+{
+    var result = await _svc.DeleteAsync(id, ct);
+    return result.ToNoContentResult();
+}
+```
+
+`ToCreatedResult` returns `201` with the bare value and a `Location` header. Pass a nonblank location string (validated even on failure) or a non-null selector that returns a nonblank location. The selector runs only on success. `ToNoContentResult` returns `204` with no body, even if the success case holds a value. A status-only `Result<HttpStatusCode>` from `ToResultAsync(ct)` is suitable for a downstream delete that has no body.
+
+For non-HTTP code that just needs the success value, use `if (result.TryGetValue(out var value))`. It returns `false` for either error case and for `default(Result<T>)`. The default result is uninitialized, not an HTTP failure: executing it as `IResult` or mapping it with the helpers above (with valid arguments) throws `InvalidOperationException`.
 
 ## HttpClient: complete relay example
 
-This minimal API calls a trusted profiles service. Replace `https://profiles.example.com/` with your downstream service's base URL. `400` and `422` with public details are relayed; other downstream failures turn into a generic `502` through this policy.
+This minimal API calls a trusted profiles service. Replace `https://profiles.example.com/` with your downstream service's base URL. The named client uses HTTPS and disables automatic redirects so another destination cannot inherit the forwarding policy. This specific operation opts into validation relay because it shares the public request fields and validation contract. It also allows a trusted `400` to carry public Problem Details fields. Other downstream failures become a generic `502`.
 
 ```csharp
 using System.Net;
+using System.Net.Http.Json;
 using BlockerSystems.Results;
+using BlockerSystems.Results.Common;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddResults();
 builder.Services.AddHttpClient("profiles", client =>
-    client.BaseAddress = new Uri("https://profiles.example.com/"));
+    client.BaseAddress = new Uri("https://profiles.example.com/"))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 var app = builder.Build();
 app.UseResults();
 
-app.MapGet("/profile", async Task<IResult> (IHttpClientFactory clients, CancellationToken ct) =>
+app.MapPost("/profile", async Task<IResult> (Profile input, IHttpClientFactory clients, CancellationToken ct) =>
 {
     using var client = clients.CreateClient("profiles");
-    using var request = new HttpRequestMessage(HttpMethod.Get, "profiles/me");
+    using var request = new HttpRequestMessage(HttpMethod.Post, "profiles/me") { Content = JsonContent.Create(input) };
     request.Headers.Accept.ParseAdd("application/json");
     request.Headers.Accept.ParseAdd("application/problem+json");
 
-    using var response = await client.SendAsync(request, ct);
+    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
     var result = await response.ToResultAsync<Profile>(ct);
 
     return result switch
     {
         Profile profile => TypedResults.Ok(profile),
+        UpstreamProblem problem when problem.TryGetValidationProblem(out var validation) => validation,
         UpstreamProblem problem => problem.ToProblemResult(forwardClientErrors:
-            problem.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
+            problem.StatusCode == HttpStatusCode.BadRequest),
+        ProblemError error => error
     };
 });
 
@@ -84,11 +112,11 @@ app.Run();
 public sealed record Profile(string Name);
 ```
 
-Don't call `EnsureSuccessStatusCode()` before conversion: the converter needs the unsuccessful response to read its body. Dispose the original response after conversion. The parsed value or problem remains usable after disposal.
+`ResponseHeadersRead` lets the converter read the body without `HttpClient` buffering it first. Don't call `EnsureSuccessStatusCode()` before conversion: the converter needs the unsuccessful response to read its body. Dispose the original response after conversion. The parsed value or problem remains usable after disposal.
 
 ### Status-only success, including 204
 
-Use the non-generic overload for `HEAD`, `204 No Content`, or when the success body is intentionally ignored. It returns `Result<HttpStatusCode>`. On success, the response body is not read; on failure, the converter still tries to read Problem Details.
+Use the non-generic overload for `HEAD`, `204 No Content`, or when the success body is intentionally ignored. It returns `Result<HttpStatusCode>`. The converter skips the success body and still tries to read Problem Details on failure.
 
 ```csharp
 using BlockerSystems.Results;
@@ -96,7 +124,8 @@ using System.Net;
 
 static async Task<Result<HttpStatusCode>> DeleteProfileAsync(HttpClient client, CancellationToken ct)
 {
-    using var response = await client.DeleteAsync("profiles/me", ct);
+    using var request = new HttpRequestMessage(HttpMethod.Delete, "profiles/me");
+    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
     return await response.ToResultAsync(ct);
 }
 ```
@@ -175,22 +204,30 @@ public sealed record Profile(string Name);
 
 ## Decide which upstream error details to relay
 
-`UpstreamProblem` preserves what was observed. `StatusCode` comes from the HTTP response, not a `status` value claimed in the body. `ProblemDetails` may be `null`; if present it has **not** been sanitized. The adapter reads `application/problem+json` and `application/json` bodies that have recognizable problem fields. Missing, malformed, or non-JSON errors still retain their status. `CorrelationId` comes from the immediate upstream response header, or the `correlationId` string in the parsed problem body if the header is unavailable.
+`UpstreamProblem.StatusCode` comes from the HTTP response, not a `status` value claimed in the body. `ProblemDetails` is optional and unsanitized. The converter attempts to parse UTF-8 `application/problem+json`, or UTF-8 `application/json` with recognizable problem fields, up to 64 KiB (65,536 bytes). Missing, unreadable, malformed, oversized, or unsupported bodies leave `ProblemDetails` null without losing the HTTP status. `CorrelationId` comes from the immediate upstream response header, or the `correlationId` string in the parsed problem body if the header is unavailable.
 
-`ToProblemResult()` then applies a forwarding policy:
+A known `Content-Length` above 64 KiB skips the read; otherwise the converter bounds its own error-body buffering and checks the size before parsing. This is not a cap on the HTTP transfer, content the client already buffered, or success bodies. Use `ResponseHeadersRead` as shown above to avoid `HttpClient` buffering the entire body first; Flurl requests also accept a `completionOption` argument.
+
+`ToProblemResult()` returns an ASP.NET Core `IResult` that writes through the same Problem Details service as local errors. If the service is registered but no writer can satisfy the request's `Accept` header, the mapped status is preserved without a Problem Details body. If the service is not registered, ASP.NET Core's built-in problem result writes the mapped response without the library's diagnostic fields. The mapping policy is:
 
 | Downstream response | Mapping |
 | --- | --- |
 | Any failure, with default `forwardClientErrors: false` | Generic `502`; no upstream problem details or ID exposed |
-| Trusted `4xx`, with `forwardClientErrors: true` | Original HTTP status and available `type`, `title`, `detail`, and structured `errors` |
-| `5xx` or any other non-`4xx` failure, even with forwarding enabled | Generic `502`; no upstream problem details exposed |
+| Trusted `4xx` other than `422`, with `forwardClientErrors: true` | Original HTTP status and available public `type`, `title`, and `detail`; never `errors` |
+| `422`, `5xx`, or any other non-`4xx`, even with forwarding enabled | Generic `502`; no upstream problem details exposed |
 
-Opt in only when that service and the selected statuses are part of your public API contract. Validation details can carry information you don't want to expose. The helper does not relay arbitrary JSON extensions, upstream `instance`, trace IDs, headers such as `WWW-Authenticate` or `Retry-After`, or the raw response body. Map those behaviors explicitly if your API requires them. Do not construct a public response directly from unsanitized `UpstreamProblem.ProblemDetails`.
+Opt in only for trusted operations and statuses that are part of your public API contract. The regular relay does not forward arbitrary extensions, upstream `instance` or trace IDs, headers such as `WWW-Authenticate` or `Retry-After`, or the raw body. Its optional `upstreamCorrelationId` is separate from the current API's diagnostic fields. Do not expose unsanitized `UpstreamProblem.ProblemDetails` directly.
 
-On a trusted forwarded error, `upstreamCorrelationId` uses an existing upstream value if the error was already relayed, otherwise the immediate upstream correlation ID. The current API's `correlationId`, `requestId`, and `instance` are supplied by its own [middleware](usage.md), not copied from the downstream service.
+### Relay validation between trusted APIs
+
+Call `TryGetValidationProblem(out var validation)` **only where your app trusts the specific downstream operation** and knows the issues apply to its caller's request. The helper checks for HTTP `422`, `ValidationProblem.TypeUri`, and a valid nonempty array of our issues. It constructs a new `ValidationProblem` from the standard issue fields rather than copying the downstream JSON. The calling API generates its own `instance` and diagnostics. Matching JSON is not proof of trust: each service independently decides which named client and operation may relay validation; never make that decision from a request flag or from values in the downstream response.
+
+Every hop can opt in when the public issue text and JSON pointers still apply. If a trusted service uses a different error format or request schema, map the relevant public issues and pointers explicitly. If there is no trusted mapping, return the original result or call `ToProblemResult()` for a regular `502` without `errors`.
 
 ## Cancellation, timeouts, and network failures
 
 Cancellation tokens are optional; omit the token or pass `CancellationToken.None` when you don't have one. Passing a request token lets the HTTP call and subsequent body read observe cancellation; pass it to **both** operations. `CancellationToken` is a value type, so these overloads do not take `null`.
+
+With `ResponseHeadersRead`, `HttpClient.Timeout` only covers the send through receipt of the headers. For a deadline that includes the body read, create a linked token source with `CancellationTokenSource.CreateLinkedTokenSource(ct)`, call `CancelAfter` on it, and pass its token to both `SendAsync` and the converter. Dispose the token source after both operations.
 
 The converter handles **HTTP responses**, not failed sends. DNS failures, connection errors, and timeouts may occur before a response exists. `HttpClient` can throw from `SendAsync()` before `ToResultAsync()` is called; a Flurl exception without a failed response is rethrown. Handle transport failures separately if you want to return a specific status, such as `504` for a downstream timeout. Don't classify a caller-aborted request as an upstream failure.

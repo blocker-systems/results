@@ -6,7 +6,7 @@ public class ProblemException : Exception
     /// <summary>Gets the application error code. The handler does not serialize this code.</summary>
     public string Error { get; }
 
-    /// <summary>Creates a client error with an application code and a public-facing message.</summary>
+    /// <summary>Creates a client error with an application code and an in-process exception message.</summary>
     public ProblemException(string error, string message) : base(message)
     {
         Error = error;

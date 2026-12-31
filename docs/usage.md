@@ -25,95 +25,171 @@ app.MapControllers();
 app.Run();
 ```
 
-Call `UseResults()` once. It registers correlation ID middleware followed by ASP.NET Core exception handling. You normally don't need another `UseExceptionHandler()` for the same part of the pipeline. If the app configures other exception handlers or uses the developer exception page, middleware ordering and the environment determine which response is written. Don't enable the developer exception page in production.
+Call `UseResults()` once, before authentication, authorization, and endpoint execution. It installs correlation ID middleware, exception handling, and ASP.NET Core status-code pages for otherwise empty errors. You normally don't need another `UseExceptionHandler()` for the same part of the pipeline. If the app configures other exception handlers or uses the developer exception page, middleware ordering and the environment determine which response is written. Don't enable the developer exception page in production.
 
-### Configuration side effects
+### Problem Details and host configuration
 
-`AddResults()` registers an ASP.NET Core `IExceptionHandler` and configures `AddProblemDetails()`. It also sets `Activity.DefaultIdFormat` to W3C and configures ASP.NET Core's **HTTP JSON** options: string enum conversion, ignored reference cycles, and a maximum depth of 1000. These settings apply to HTTP JSON serialization in the host, not just the custom exception handler. MVC controller JSON formatter options are separate. If your app already configures those services, review the combined configuration rather than assuming the defaults are unchanged.
+`AddResults()` registers ASP.NET Core Problem Details and an `IExceptionHandler`. It routes the default framework error responses through a shared writer policy so minimal APIs and MVC negotiate the same way. The host's `CustomizeProblemDetails` callback runs first, then the library adds request diagnostics and supplies an `instance` if the host did not set one. Host-supplied error factories, services, or writers can still choose their own behavior.
+
+`AddResults()` does not change the app's HTTP or MVC JSON options or its activity ID format. Configure serializer settings such as enum conversion, reference handling, and depth in the host if your app needs them.
 
 ## Return the right kind of error
 
 | Situation | What to do | Default behavior |
 | --- | --- | --- |
-| A request cannot be accepted | Throw `ProblemException` | `400`, with the public message as `detail` |
-| One or more fields failed validation | Throw `ValidationProblemException` | `422`, with entries grouped by field under `errors` |
+| A request cannot be accepted | Return `new BadRequestError()` or throw `ProblemException` | `400`; exception messages stay on the server |
+| A local resource is missing or a request conflicts with current state | Return `new NotFoundError()` or `new ConflictError()` | `404` or `409` with framework-supplied type and title |
+| Well-formed input fails application validation | Return `new ValidationProblem(errors)` or throw `new ValidationProblemException(errors)` | `422`, with an `errors` array |
 | A different outcome is part of the endpoint contract | Return a typed ASP.NET Core HTTP result or a controller action result | The status you choose, such as `404` or `409` |
 | An unexpected exception escapes the endpoint | Let the framework handle it | With the standard production setup, a generic `500`; no exception message or stack trace in the response |
 
-`ProblemException.Error` retains the code supplied to the constructor **in process**. It is not emitted as a JSON field. `ProblemException.Message` is exposed to the caller; do not put secrets, internal exception messages, or diagnostics in it.
+`ProblemException.Error` and `ProblemException.Message` remain available **in process**. Neither is sent to the caller. Malformed JSON and binding failures in minimal APIs and `[ApiController]` actions return regular `400` Problem Details without `errors`. Empty errors such as a missing route or an authentication challenge receive regular Problem Details with their original status and headers. The middleware does not replace bodies written explicitly by your app or another component; return the library's error results if you want those endpoints to use this contract.
 
-The following controller works with the controller setup above. It illustrates both exception types and an ordinary `404`:
+## Return a local error object
+
+Import `BlockerSystems.Results.Errors` to return `BadRequestError`, `UnauthorizedError`, `ForbiddenError`, `NotFoundError`, `ConflictError`, or `InternalServerError`. Use `CustomError(statusCode, detail: ..., title: ..., type: ...)` for another `4xx` or `5xx` status or to deliberately override the public title or type. For `422`, use `ValidationProblem` with at least one issue. Omitted values use ASP.NET Core's defaults; for a status with no framework type, the default is `about:blank`. Only give these objects public, safe text. They don't accept exceptions or arbitrary metadata, and regular errors have no `errors` array. A `401` result supplies a problem body, not an authentication challenge.
+
+An endpoint can return the error object as `IResult`, or a service can return it implicitly as the local `ProblemError` case of `Result<T>`:
 
 ```csharp
+using BlockerSystems.Results;
+using BlockerSystems.Results.Errors;
+using Microsoft.AspNetCore.Http;
+
+static Result<Sponsor> FindSponsor(Sponsor? sponsor)
+{
+    if (sponsor is null)
+        return new NotFoundError();
+
+    return sponsor;
+}
+
+static IResult GetSponsor(Sponsor? sponsor) => FindSponsor(sponsor);
+
+public sealed record Sponsor(string Name);
+```
+
+## Supply validation issues
+
+Use a `ProblemErrorDetail` for each issue. `code` is a stable, application-defined identifier that clients can branch on. `title` is the human-readable field label (or an issue label for a request-wide error). `detail` is a public, actionable explanation of the issue. Repeat the same pointer for multiple issues at one location.
+
+Supply `pointer` using the [RFC 6901 URI-fragment form](https://www.rfc-editor.org/rfc/rfc6901#section-6) and the **public JSON names**, not CLR property names. Array indexes are zero-based. Escape `~` as `~0` and `/` as `~1` within a member name; percent-encode characters not allowed in a URI fragment, for example a space as `%20`. Use `#` for the document root, or omit `pointer` when the issue has no particular location in the body. The library does not infer pointers or check them against the body.
+
+This controller returns a validation problem explicitly. To throw instead, add `using BlockerSystems.Results.Exceptions;` and replace `return new ValidationProblem(errors);` with `throw new ValidationProblemException(errors);`. Both paths use the same formatter and accept an optional `detail:` for a safe explanation of the **overall** problem. A method returning `Result<T>` can also return a `ValidationProblem` through the `ProblemError` case.
+
+```csharp
+using BlockerSystems.Results;
 using BlockerSystems.Results.Common;
-using BlockerSystems.Results.Exceptions;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 [ApiController]
-[Route("profiles")]
-public sealed class ProfilesController : ControllerBase
+[Route("orders")]
+public sealed class OrdersController : ControllerBase
 {
-    [HttpGet("{id:int}")]
-    public IActionResult Get(int id)
-    {
-        if (id <= 0)
-            throw new ProblemException("invalid_id", "The profile ID must be positive.");
-
-        return NotFound();
-    }
-
     [HttpPost]
-    public IActionResult Create(ProfileInput input)
+    public IResult Create(OrderInput input)
     {
-        var errors = new Dictionary<string, IEnumerable<ProblemErrorDetail>>();
-        if (string.IsNullOrWhiteSpace(input.Name))
-            errors["name"] = [new("required", "Name", "Supply a name.")];
-        if (string.IsNullOrWhiteSpace(input.Email))
-            errors["email"] = [new("required", "Email", "Supply an email address.")];
+        var errors = new List<ProblemErrorDetail>();
+        for (var i = 0; i < input.Items.Count; i++)
+        {
+            if (input.Items[i].Quantity < 1)
+                errors.Add(new("out_of_range", "Quantity", "Quantity must be at least 1.",
+                    pointer: $"#/items/{i}/quantity"));
+        }
+
+        if (!input.Items.Any(item => item.Quantity > 0))
+            errors.Add(new("empty_selection", "Order", "Select at least one item with a positive quantity."));
 
         if (errors.Count > 0)
-            throw new ValidationProblemException(errors);
+            return new ValidationProblem(errors);
 
-        return NoContent();
+        return TypedResults.NoContent();
     }
 }
 
-public sealed record ProfileInput(string? Name, string? Email);
+public sealed record OrderInput(List<OrderItemInput> Items);
+public sealed record OrderItemInput(int Quantity);
 ```
 
-Each field can hold more than one `ProblemErrorDetail`. `code` is an application-defined identifier, `title` is a short label, and `detail` is the client-facing explanation. These extensions are for local exception handling; they do not change MVC model binding or automatically turn ordinary empty `404` responses into Problem Details.
+## Response contract
 
-## Read the HTTP response
+With ASP.NET Core's default writer, the library writes [RFC 9457 Problem Details](https://www.rfc-editor.org/rfc/rfc9457) as `application/problem+json` when the request accepts it. The body's `status` matches the HTTP status. Both regular and validation problems include these common members:
 
-Example request to the README's minimal API using the URL it printed:
+- `type` identifies the problem category. Regular problems default to the framework's status-based URIs. Validation problems use `ValidationProblem.TypeUri`, which identifies the issue-array contract below.
+- `title` is a short summary of the category. An optional `detail` explains the specific problem when there is safe, useful information to add.
+- `instance` identifies the specific occurrence. The library supplies an opaque `urn:uuid:…` when no instance is set; this is not the request URL and is not intended to be fetched. If your app constructs its own Problem Details, supply an occurrence URI reference to override that default.
+- `requestId` is ASP.NET Core's request identifier. `traceId` is the request activity ID, falling back to `requestId` if there is no activity ID.
+- `correlationId` matches the response's `X-Correlation-Id` header.
 
-```bash
-curl -i -H 'Accept: application/problem+json' \
-  -H 'X-Correlation-Id: demo-request-42' \
-  http://localhost:5000/greet
-```
+| Category | HTTP status | Type URI |
+| --- | --- | --- |
+| Rejected request (`ProblemException`) | `400` | `https://tools.ietf.org/html/rfc9110#section-15.5.1` |
+| Application validation | `422` | `https://github.com/blocker-systems/results/blob/master/docs/usage.md#validation-problem` |
+| Unexpected failure (default exception handler) | `500` | `https://tools.ietf.org/html/rfc9110#section-15.6.1` |
+| Untrusted upstream failure | `502` | `https://tools.ietf.org/html/rfc9110#section-15.6.3` |
 
-The HTTP status is `422`, the content type is `application/problem+json`, and the response header is `X-Correlation-Id: demo-request-42`. The key fields in the body look like this (ASP.NET Core can add standard fields such as `type` and `title`):
+### Regular problem
+
+For a `ProblemException`, the status is `400 Bad Request`. There is no `errors` member, and the response does not expose exception messages, stack traces, or private downstream details.
 
 ```json
 {
-  "status": 422,
-  "detail": "Validation Errors",
-  "instance": "GET /greet",
-  "correlationId": "demo-request-42",
-  "errors": {
-    "name": [
-      { "code": "required", "title": "Name", "detail": "Supply a name." }
-    ]
-  }
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+  "title": "Bad Request",
+  "status": 400,
+  "instance": "urn:uuid:d8fe4a5b-ac2b-4d73-9d2e-3a7d8b8b5b15",
+  "requestId": "0HNABC12345:00000001",
+  "traceId": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-00",
+  "correlationId": "demo-request-41"
 }
 ```
 
-`instance` is set from the current method and request path, without the query string. The library also adds `requestId` from ASP.NET Core and uses the request activity for `traceId` when available. Treat Problem Details as JSON data, not as an ordered list of fields.
+### Validation problem
+
+Send `POST /orders` with `Content-Type: application/json` and body `{"items":[{"quantity":0}]}` to the controller above. The status is `422`, the content type is `application/problem+json`, and the response header is `X-Correlation-Id: demo-request-42` if that ID was sent with the request. There is no top-level `detail` in this example because the issues already explain how to fix the request.
+
+```json
+{
+  "type": "https://github.com/blocker-systems/results/blob/master/docs/usage.md#validation-problem",
+  "title": "Unprocessable Entity",
+  "status": 422,
+  "instance": "urn:uuid:40f7259d-2f7e-4818-a68c-d4aa673a260a",
+  "requestId": "0HNABC12345:00000002",
+  "traceId": "00-abcdef0123456789abcdef0123456789-abcdef0123456789-00",
+  "correlationId": "demo-request-42",
+  "errors": [
+    {
+      "pointer": "#/items/0/quantity",
+      "title": "Quantity",
+      "code": "out_of_range",
+      "detail": "Quantity must be at least 1."
+    },
+    {
+      "title": "Order",
+      "code": "empty_selection",
+      "detail": "Select at least one item with a positive quantity."
+    }
+  ]
+}
+```
 
 ### Forwarding errors from another API
 
 When the failure comes from an API you called rather than from a local exception, use [the outbound HTTP guide](http-clients.md). It covers `HttpClient`, direct Flurl response and exception overloads, and deciding which errors to expose to callers.
+
+## Document responses in OpenAPI
+
+Declare the outcomes the endpoint actually returns. Use ASP.NET Core's `Produces` for success, `ProducesProblem` for regular errors, and `ProducesValidationProblem` for the `422` issue-array contract:
+
+```csharp
+app.MapPost("/orders", CreateOrder)
+    .Produces<Order>(StatusCodes.Status201Created)
+    .ProducesProblem(StatusCodes.Status400BadRequest)
+    .ProducesValidationProblem();
+```
+
+For an MVC action, use `[ProducesResponseType<ValidationProblemResponse>(StatusCodes.Status422UnprocessableEntity, "application/problem+json")]` alongside its success and regular-error response attributes. This metadata describes responses; it does not change what the endpoint returns.
 
 ## Correlation IDs
 
@@ -124,7 +200,7 @@ When the failure comes from an API you called rather than from a local exception
 
 ### Content negotiation and troubleshooting
 
-- **Status is correct but the body is empty:** Send `Accept: application/problem+json`. When the client asks for an unsupported representation such as `text/html`, the status is preserved even if no Problem Details body is written.
-- **An ordinary `404` has no JSON document:** The handler maps exceptions; it does not fill in every response that only sets a status. Return a Problem Details result explicitly or configure ASP.NET Core status-code pages according to your API contract.
+- **Status is correct but the body is empty:** Send `Accept: application/problem+json`. If the registered Problem Details service cannot write the requested format, the status is preserved without a body. Known exceptions still count as handled, so a later exception handler does not replace that response.
+- **An ordinary `404` has no JSON document:** Check that `UseResults()` runs before the component that sets the status and that `Accept` permits Problem Details. Status-code pages do not replace an explicitly written response.
 - **No `X-Correlation-Id` response header:** Make sure `UseResults()` runs before the component generating the response. Registering `AddResults()` alone does not install the middleware.
-- **`AddResults()` or `UseResults()` isn't found:** Add `using BlockerSystems.Results;` and check the installed package version. `UseResults()` requires a build newer than `0.1.0-alpha.2`.
+- **`AddResults()` or `UseResults()` isn't found:** Add `using BlockerSystems.Results;` and check the installed package version. These examples use [the current checkout](build-and-release.md#install-from-a-local-package).

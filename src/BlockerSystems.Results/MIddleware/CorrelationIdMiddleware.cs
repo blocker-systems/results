@@ -15,12 +15,11 @@ public class CorrelationIdMiddleware
         _next = next;
     }
 
-    internal static string? GetCorrelationId(HttpContext context)
-        => context.Items.TryGetValue(CorrelationIdKey, out var value) ? value as string : null;
-
-    /// <summary>Assigns a correlation ID for this request and continues the pipeline.</summary>
-    public async Task InvokeAsync(HttpContext context)
+    internal static string GetOrCreateCorrelationId(HttpContext context)
     {
+        if (context.Items.TryGetValue(CorrelationIdKey, out var value) && value is string existing)
+            return existing;
+
         var correlationId = context.Request.Headers[HeaderName].ToString();
         if (string.IsNullOrWhiteSpace(correlationId))
             correlationId = Guid.NewGuid().ToString();
@@ -33,6 +32,13 @@ public class CorrelationIdMiddleware
             return Task.CompletedTask;
         });
 
-        await _next(context);
+        return correlationId;
+    }
+
+    /// <summary>Assigns a correlation ID for this request and continues the pipeline.</summary>
+    public Task InvokeAsync(HttpContext context)
+    {
+        GetOrCreateCorrelationId(context);
+        return _next(context);
     }
 }
