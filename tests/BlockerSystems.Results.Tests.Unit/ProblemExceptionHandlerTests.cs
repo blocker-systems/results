@@ -1,7 +1,9 @@
 using BlockerSystems.Results.Common;
 using BlockerSystems.Results.Exceptions;
 using BlockerSystems.Results.Handlers;
+using FluentAssertions;
 using Microsoft.AspNetCore.Http;
+using NSubstitute;
 
 namespace BlockerSystems.Results.Tests.Unit;
 
@@ -12,15 +14,15 @@ public sealed class ProblemExceptionHandlerTests
     {
         var context = new DefaultHttpContext();
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-        var writer = new RecordingProblemDetailsService();
+        var writer = Substitute.For<IProblemDetailsService>();
         var handler = new ProblemExceptionHandler(writer);
 
         var handled = await handler.TryHandleAsync(context, new InvalidOperationException(),
             TestContext.Current.CancellationToken);
 
-        Assert.False(handled);
-        Assert.Null(writer.Context);
-        Assert.Equal(StatusCodes.Status500InternalServerError, context.Response.StatusCode);
+        handled.Should().BeFalse();
+        await writer.DidNotReceive().TryWriteAsync(Arg.Any<ProblemDetailsContext>());
+        context.Response.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
     }
 
     [Theory]
@@ -29,7 +31,15 @@ public sealed class ProblemExceptionHandlerTests
     public async Task Known_exception_sets_matching_status_codes(bool validation, int expectedStatus)
     {
         var context = new DefaultHttpContext();
-        var writer = new RecordingProblemDetailsService();
+        var writer = Substitute.For<IProblemDetailsService>();
+        ProblemDetailsContext? written = null;
+        int? statusAtWrite = null;
+        writer.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(call =>
+        {
+            written = call.Arg<ProblemDetailsContext>();
+            statusAtWrite = written.HttpContext.Response.StatusCode;
+            return ValueTask.FromResult(true);
+        });
         var handler = new ProblemExceptionHandler(writer);
         var errors = new Dictionary<string, IEnumerable<ProblemErrorDetail>>
         {
@@ -41,43 +51,28 @@ public sealed class ProblemExceptionHandlerTests
 
         var handled = await handler.TryHandleAsync(context, exception, TestContext.Current.CancellationToken);
 
-        Assert.True(handled);
-        Assert.Equal(expectedStatus, writer.StatusAtWrite);
-        var problem = Assert.IsType<ProblemDetailsContext>(writer.Context).ProblemDetails;
-        Assert.Equal(expectedStatus, problem.Status);
-        Assert.Equal(exception.Message, problem.Detail);
+        handled.Should().BeTrue();
+        statusAtWrite.Should().Be(expectedStatus);
+        var problem = written.Should().BeOfType<ProblemDetailsContext>().Which.ProblemDetails;
+        problem.Status.Should().Be(expectedStatus);
+        problem.Detail.Should().Be(exception.Message);
         if (validation)
-            Assert.Same(errors, problem.Extensions["errors"]);
+            problem.Extensions.Should().ContainKey("errors").WhoseValue.Should().BeSameAs(errors);
         else
-            Assert.False(problem.Extensions.ContainsKey("errors"));
+            problem.Extensions.Should().NotContainKey("errors");
     }
 
     [Fact]
     public async Task Exception_is_not_claimed_if_the_writer_declines()
     {
-        var writer = new RecordingProblemDetailsService { CanWrite = false };
+        var writer = Substitute.For<IProblemDetailsService>();
+        writer.TryWriteAsync(Arg.Any<ProblemDetailsContext>()).Returns(ValueTask.FromResult(false));
         var handler = new ProblemExceptionHandler(writer);
 
         var handled = await handler.TryHandleAsync(new DefaultHttpContext(),
             new ProblemException("invalid_request", "Request is invalid."), TestContext.Current.CancellationToken);
 
-        Assert.False(handled);
-        Assert.NotNull(writer.Context);
-    }
-
-    private sealed class RecordingProblemDetailsService : IProblemDetailsService
-    {
-        public bool CanWrite { get; init; } = true;
-        public ProblemDetailsContext? Context { get; private set; }
-        public int? StatusAtWrite { get; private set; }
-
-        public ValueTask WriteAsync(ProblemDetailsContext context) => throw new NotSupportedException();
-
-        public ValueTask<bool> TryWriteAsync(ProblemDetailsContext context)
-        {
-            Context = context;
-            StatusAtWrite = context.HttpContext.Response.StatusCode;
-            return ValueTask.FromResult(CanWrite);
-        }
+        handled.Should().BeFalse();
+        await writer.Received(1).TryWriteAsync(Arg.Any<ProblemDetailsContext>());
     }
 }

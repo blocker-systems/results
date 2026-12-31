@@ -13,7 +13,7 @@ namespace BlockerSystems.Results;
 public static class Startup
 {
     /// <summary>Registers Problem Details customization and the handler for known client exceptions.</summary>
-    public static IServiceCollection AddBlockerSystemsResults(this IServiceCollection services)
+    public static IServiceCollection AddResults(this IServiceCollection services)
     {
         services.Configure<JsonOptions>(options =>
         {

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using BlockerSystems.Results.Tests.Integration.Fixtures;
+using FluentAssertions;
 
 namespace BlockerSystems.Results.Tests.Integration;
 
@@ -12,8 +13,8 @@ public sealed class ProblemDetailsTests(ApiFixture fixture)
         using var response = await GetAsync("/bad-request");
         var body = await ReadProblemAsync(response, HttpStatusCode.BadRequest);
 
-        Assert.Equal("Request is invalid.", body.GetProperty("detail").GetString());
-        Assert.False(body.TryGetProperty("errors", out _));
+        body.GetProperty("detail").GetString().Should().Be("Request is invalid.");
+        body.EnumerateObject().Select(property => property.Name).Should().NotContain("errors");
     }
 
     [Fact]
@@ -22,12 +23,13 @@ public sealed class ProblemDetailsTests(ApiFixture fixture)
         using var response = await GetAsync("/validation", "test-correlation-id");
         var body = await ReadProblemAsync(response, HttpStatusCode.UnprocessableEntity);
 
-        var correlationId = Assert.Single(response.Headers.GetValues("X-Correlation-Id"));
-        Assert.Equal("test-correlation-id", correlationId);
-        Assert.Equal(correlationId, body.GetProperty("correlationId").GetString());
-        var error = Assert.Single(body.GetProperty("errors").GetProperty("name").EnumerateArray());
-        Assert.Equal("required", error.GetProperty("code").GetString());
-        Assert.Equal("Name is required.", error.GetProperty("detail").GetString());
+        var correlationId = response.Headers.GetValues("X-Correlation-Id").Should().ContainSingle().Which;
+        correlationId.Should().Be("test-correlation-id");
+        body.GetProperty("correlationId").GetString().Should().Be(correlationId);
+        var error = body.GetProperty("errors").GetProperty("name").EnumerateArray().ToArray()
+            .Should().ContainSingle().Which;
+        error.GetProperty("code").GetString().Should().Be("required");
+        error.GetProperty("detail").GetString().Should().Be("Name is required.");
     }
 
     [Fact]
@@ -36,11 +38,11 @@ public sealed class ProblemDetailsTests(ApiFixture fixture)
         using var response = await GetAsync("/unexpected");
         var body = await ReadProblemAsync(response, HttpStatusCode.InternalServerError);
 
-        Assert.DoesNotContain(ApiFixture.UnexpectedExceptionMessage, body.GetRawText());
-        Assert.DoesNotContain(nameof(InvalidOperationException), body.GetRawText());
-        var correlationId = Assert.Single(response.Headers.GetValues("X-Correlation-Id"));
-        Assert.True(Guid.TryParse(correlationId, out _));
-        Assert.Equal(correlationId, body.GetProperty("correlationId").GetString());
+        body.GetRawText().Should().NotContain(ApiFixture.UnexpectedExceptionMessage)
+            .And.NotContain(nameof(InvalidOperationException));
+        var correlationId = response.Headers.GetValues("X-Correlation-Id").Should().ContainSingle().Which;
+        Guid.TryParse(correlationId, out _).Should().BeTrue();
+        body.GetProperty("correlationId").GetString().Should().Be(correlationId);
     }
 
     [Theory]
@@ -52,8 +54,9 @@ public sealed class ProblemDetailsTests(ApiFixture fixture)
     {
         using var response = await GetAsync(path, accept: "text/html");
 
-        Assert.Equal(expectedStatus, response.StatusCode);
-        Assert.Empty(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        response.StatusCode.Should().Be(expectedStatus);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        body.Should().BeEmpty();
     }
 
     [Fact]
@@ -61,8 +64,9 @@ public sealed class ProblemDetailsTests(ApiFixture fixture)
     {
         using var response = await GetAsync("/ok");
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.True(Guid.TryParse(Assert.Single(response.Headers.GetValues("X-Correlation-Id")), out _));
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var correlationId = response.Headers.GetValues("X-Correlation-Id").Should().ContainSingle().Which;
+        Guid.TryParse(correlationId, out _).Should().BeTrue();
     }
 
     private async Task<HttpResponseMessage> GetAsync(
@@ -78,11 +82,12 @@ public sealed class ProblemDetailsTests(ApiFixture fixture)
 
     private static async Task<JsonElement> ReadProblemAsync(HttpResponseMessage response, HttpStatusCode expectedStatus)
     {
-        Assert.Equal(expectedStatus, response.StatusCode);
-        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        response.StatusCode.Should().Be(expectedStatus);
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        mediaType.Should().Be("application/problem+json");
         var json = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
         using var body = JsonDocument.Parse(json);
-        Assert.Equal((int)expectedStatus, body.RootElement.GetProperty("status").GetInt32());
+        body.RootElement.GetProperty("status").GetInt32().Should().Be((int)expectedStatus);
         return body.RootElement.Clone();
     }
 }

@@ -9,7 +9,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <PackageReference Include="Bogus" PrivateAssets="all" />
+    <PackageReference Include="FluentAssertions" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="NSubstitute" PrivateAssets="all" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="../../src/BlockerSystems.Results/BlockerSystems.Results.csproj" />
