@@ -81,7 +81,7 @@ public sealed class ApiFixture : IAsyncLifetime
         builder.Services.AddResults();
         configure?.Invoke(builder);
         var app = builder.Build();
-        app.UseBlockerSystemsResults();
+        app.UseResults();
         return app;
     }
 

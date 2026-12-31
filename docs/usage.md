@@ -7,7 +7,7 @@ This guide covers **incoming requests** to your API. For errors from APIs that y
 In a .NET 11 ASP.NET Core app, add `using BlockerSystems.Results;`, then:
 
 1. Call `builder.Services.AddResults()` before `builder.Build()`.
-2. Call `app.UseBlockerSystemsResults()` before endpoints execute. Keep it early enough to wrap the middleware and handlers whose exceptions it should handle.
+2. Call `app.UseResults()` before endpoints execute. Keep it early enough to wrap the middleware and handlers whose exceptions it should handle.
 3. Map minimal API endpoints or controllers normally. You don't need a `Result<T>` in order to use the middleware.
 
 See the [README quick start](../README.md#quick-start) for a complete minimal API. For controllers, the app setup is:
@@ -20,12 +20,12 @@ builder.Services.AddControllers();
 builder.Services.AddResults();
 
 var app = builder.Build();
-app.UseBlockerSystemsResults();
+app.UseResults();
 app.MapControllers();
 app.Run();
 ```
 
-Use `UseBlockerSystemsResults()` once. It registers correlation ID middleware followed by ASP.NET Core exception handling. You normally don't need another `UseExceptionHandler()` for the same part of the pipeline. If the app configures other exception handlers or uses the developer exception page, middleware ordering and the environment determine which response is written. Don't enable the developer exception page in production.
+Call `UseResults()` once. It registers correlation ID middleware followed by ASP.NET Core exception handling. You normally don't need another `UseExceptionHandler()` for the same part of the pipeline. If the app configures other exception handlers or uses the developer exception page, middleware ordering and the environment determine which response is written. Don't enable the developer exception page in production.
 
 ### Configuration side effects
 
@@ -126,5 +126,5 @@ When the failure comes from an API you called rather than from a local exception
 
 - **Status is correct but the body is empty:** Send `Accept: application/problem+json`. When the client asks for an unsupported representation such as `text/html`, the status is preserved even if no Problem Details body is written.
 - **An ordinary `404` has no JSON document:** The handler maps exceptions; it does not fill in every response that only sets a status. Return a Problem Details result explicitly or configure ASP.NET Core status-code pages according to your API contract.
-- **No `X-Correlation-Id` response header:** Make sure `UseBlockerSystemsResults()` runs before the component generating the response. Registering `AddResults()` alone does not install the middleware.
-- **`AddResults()` isn't found:** Add `using BlockerSystems.Results;` and check the installed version. The `0.1.0-alpha.1` release uses `AddBlockerSystemsResults()` instead.
+- **No `X-Correlation-Id` response header:** Make sure `UseResults()` runs before the component generating the response. Registering `AddResults()` alone does not install the middleware.
+- **`AddResults()` or `UseResults()` isn't found:** Add `using BlockerSystems.Results;` and check the installed package version. `UseResults()` requires a build newer than `0.1.0-alpha.2`.

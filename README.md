@@ -13,7 +13,7 @@ Install the published `0.1.0-alpha.2` from your .NET 11 ASP.NET Core project:
 dotnet package add BlockerSystems.Results --version 0.1.0-alpha.2
 ```
 
-These docs describe the **current source**. Returning `Result<T>` directly as an ASP.NET Core `IResult` is newer than `0.1.0-alpha.2`. To try that feature before the next release, follow [Install from a local package](https://github.com/blocker-systems/results/blob/master/docs/build-and-release.md#install-from-a-local-package). The `0.1.0-alpha.1` release uses `AddBlockerSystemsResults()` instead of `AddResults()` and does not have `Result<T>` or `ToResultAsync()`.
+These docs describe the **current source**. `UseResults()` and returning `Result<T>` directly as an ASP.NET Core `IResult` require a build newer than `0.1.0-alpha.2`. To try them before the next release, follow [Install from a local package](https://github.com/blocker-systems/results/blob/master/docs/build-and-release.md#install-from-a-local-package).
 
 ## Quick start
 
@@ -28,7 +28,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddResults();
 
 var app = builder.Build();
-app.UseBlockerSystemsResults();
+app.UseResults();
 
 app.MapGet("/greet", (string? name) =>
 {

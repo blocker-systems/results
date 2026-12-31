@@ -59,7 +59,7 @@ builder.Services.AddHttpClient("profiles", client =>
     client.BaseAddress = new Uri("https://profiles.example.com/"));
 
 var app = builder.Build();
-app.UseBlockerSystemsResults();
+app.UseResults();
 
 app.MapGet("/profile", async Task<IResult> (IHttpClientFactory clients, CancellationToken ct) =>
 {

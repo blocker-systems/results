@@ -54,7 +54,7 @@ public static class Startup
     }
 
     /// <summary>Adds correlation ID and exception handling middleware to the request pipeline.</summary>
-    public static IApplicationBuilder UseBlockerSystemsResults(this IApplicationBuilder app)
+    public static IApplicationBuilder UseResults(this IApplicationBuilder app)
     {
         app.UseMiddleware<CorrelationIdMiddleware>();
         app.UseExceptionHandler();

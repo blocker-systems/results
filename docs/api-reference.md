@@ -7,7 +7,7 @@ Unless otherwise noted, these types and extension methods are in `BlockerSystems
 | API | Purpose |
 | --- | --- |
 | `services.AddResults()` | Registers Problem Details customization, the exception handler, and HTTP JSON options. Call it before building the app. |
-| `app.UseBlockerSystemsResults()` | Installs correlation ID and exception middleware. Call it before endpoints execute. |
+| `app.UseResults()` | Installs correlation ID and exception middleware. Call it before endpoints execute. |
 | `ProblemException(string error, string message)` | In `BlockerSystems.Results.Exceptions`. Maps to HTTP `400`; `message` is the public `detail`. `Error` is available to app code, not serialized. |
 | `ValidationProblemException(Dictionary<string, IEnumerable<ProblemErrorDetail>> errors)` | In `BlockerSystems.Results.Exceptions`. Maps to HTTP `422`; `Errors` is serialized under the `errors` extension, grouped by field name. |
 | `ProblemErrorDetail(string code, string title, string detail)` | In `BlockerSystems.Results.Common`. A field error with public `Code`, `Title`, and `Detail` properties. The parameterless constructor also supports object initializers. |
